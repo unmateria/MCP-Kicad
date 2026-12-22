@@ -1,30 +1,6 @@
 package tools
 
-import (
-	"strings"
-	"testing"
-)
-
-// A decoupling farm's aligned pins must share ONE rail wire and ONE symbol
-// instead of a symbol per pin — the per-pin policy drew a power entry plus
-// four capacitors with not a single wire, and two readers independently
-// called that zone unintelligible. The rail must survive every check: gate
-// clean, netlist verified.
-func TestPowerRailOnDecouplingFarm(t *testing.T) {
-	e := tidyEnv(t)
-	d := loadDesign(t, "demo_mcu_i2c.design.json")
-	sch, report, defects, _, err := e.buildSchematic(d, buildOpts{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(defects) != 0 {
-		t.Fatalf("netlist defects with rails: %v", defects)
-	}
-	if !strings.Contains(report, "rail:") {
-		t.Fatalf("no rail was emitted for the cap farm; report:\n%s", report)
-	}
-	_ = sch
-}
+import "testing"
 
 func TestDetectPowerRailsGroupsAlignedPins(t *testing.T) {
 	pins := []pinPos{

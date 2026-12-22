@@ -360,6 +360,9 @@ func buildScene(sch *sexp.Schematic, syms []sexp.SchematicSymbol) ([]box, []stri
 		for _, p := range s.Pins {
 			add(centeredBox(p.X, p.Y, pinSize, pinSize), "pin "+s.Reference+"."+p.Number)
 
+			if s.HidesPinNumbers {
+				continue
+			}
 			// KiCad prints the pin NUMBER along the pin line, between the tip
 			// and the body. It is text like any other and was missing from
 			// this scene entirely, which is how net labels ended up written
@@ -466,6 +469,22 @@ func placeFields(inst *sexp.Node, sym sexp.SchematicSymbol, obs *[]box, foreign 
 	}
 	*obs = append(*obs, centeredBox(cx, cy, w, h))
 	return moved
+}
+
+// PutFields centres a symbol's Reference/Value block on a point, level.
+func PutFields(inst *sexp.Node, sym sexp.SchematicSymbol, cx, cy float64) {
+	lines := visibleFields(inst)
+	if len(lines) == 0 {
+		return
+	}
+	rot := 0.0
+	if a := normalizeAngle(sym.Rotation); a == 90 || a == 270 {
+		rot = 90 // KiCad adds the symbol's rotation to the field's
+	}
+	_, h := blockExtent(lines)
+	for i, p := range lines {
+		patchProp(p, cx, cy-h/2+lineHeight/2+float64(i)*(lineHeight+lineGap), rot)
+	}
 }
 
 // bestCandidate picks the block position with the least obstacle overlap.

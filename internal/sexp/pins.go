@@ -65,6 +65,10 @@ type SchematicSymbol struct {
 	// definition is not embedded or the rendered units draw nothing.
 	GraphicX1, GraphicY1, GraphicX2, GraphicY2 float64
 	HasGraphic                                 bool
+
+	// HidesPinNumbers is set when the library draws no pin numbers, as it does
+	// for resistors and capacitors.
+	HidesPinNumbers bool
 }
 
 // ReadSymbols returns all placed symbols in the schematic with their pins
@@ -214,6 +218,10 @@ func resolveSymbol(inst, libSymbols *Node) *SchematicSymbol {
 				ss.GraphicX1, ss.GraphicY1 = gx1, gy1
 				ss.GraphicX2, ss.GraphicY2 = gx2, gy2
 				ss.HasGraphic = true
+			}
+			if pn := FindList(def, "pin_numbers"); pn != nil {
+				h := FindList(pn, "hide")
+				ss.HidesPinNumbers = AtomValue(pn, 1) == "hide" || (h != nil && AtomValue(h, 1) != "no")
 			}
 			applyMirror(ss)
 			return ss

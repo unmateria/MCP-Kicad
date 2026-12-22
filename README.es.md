@@ -5,10 +5,10 @@
 *[Read me in English](README.md)*
 
 <p align="center">
-  <img src="docs/images/demo_buck_converter.svg" alt="Esquema de un convertidor reductor LM2596 generado por MCP-KiCad" width="620">
+  <img src="docs/images/contador_9_0.png" alt="Contador con 555, CD4029 y CD4511 sobre un display de siete segmentos, dibujado por MCP-KiCad" width="860">
 </p>
 
-<p align="center"><em>Un convertidor reductor con LM2596. Nadie lo dibujó a mano: se compiló a partir de una descripción de texto, y pasa el ERC.</em></p>
+<p align="center"><em>Un contador de 9 a 0: 555, CD4029, CD4511 y un display de siete segmentos. Nadie lo ha dibujado a mano: está compilado a partir de una descripción en texto. Ninguna net está unida por etiquetas, y pasa el ERC.</em></p>
 
 ---
 
@@ -29,17 +29,30 @@ Generar *algo* es fácil; generar un esquema que un humano acepte, no. Cada esqu
 
 | Garantía | Cómo se impone |
 |---|---|
-| Ningún cable cruza otro de una net distinta | Una barrera geométrica revisa cada segmento. Los infractores pasan a ser etiquetas de net |
+| Ningún cable toca otro de una net distinta | Una barrera geométrica revisa cada segmento. Dos cables pueden pasar uno por encima del otro, como en cualquier esquema; nunca se juntan, se solapan ni comparten esquina |
 | Ningún cable atraviesa el cuerpo de un componente | La misma barrera, contra el contorno real de cada símbolo |
 | Todas las conexiones declaradas existen | El fichero terminado se vuelve a leer y su netlist se compara con lo que pediste |
 | No hay conexiones de más | La misma comprobación al revés: un cable que toca un pin que no debe es un error |
 | Los símbolos de alimentación tocan sus pines de verdad | Se verifica por contacto físico, no por nombre de net |
 | Un punto de soldadura donde se juntan los cables | La regla se midió sobre los 115 esquemas que distribuye KiCad: punto donde se juntan tres o más extremos de cable, y donde se juntan dos sobre un pin |
-| KiCad está de acuerdo | `kicad-cli` ejecuta el ERC sobre el resultado y el informe viene incluido |
+| KiCad está de acuerdo | KiCad vuelve a leer el fichero terminado y su netlist tiene que ser la tuya, patilla a patilla; después pasa el ERC |
 
-Si una conexión no se puede dibujar limpia, degrada a etiqueta de net en vez de producir un cable que miente. **El esquema nunca está mal en silencio.**
+Y está dibujado para poder *seguirlo*. Las piezas se deslizan unas celdas y se giran para que las patillas que se conectan queden enfrentadas, los cables hacen las menos esquinas posibles, las masas cuelgan y las alimentaciones van hacia arriba. Una etiqueta sustituye a un cable solo cuando seguir el cable costaría más que buscar el otro extremo: en los trece circuitos de referencia eso pasa **cero** veces. **El esquema nunca está mal en silencio.**
 
-Que una net se cruce *consigo misma* no es uno de esos casos: sigue siendo una sola net, así que el cable se corta en el cruce y se le pone un punto de soldadura en vez de tirarlo. Solo un conflicto real con otra net te cuesta un cable.
+<p align="center">
+  <img src="docs/images/t12_soldering_station.png" alt="Estación de soldadura T12 con ESP32, ADS1115 y pantalla OLED" width="760">
+</p>
+<p align="center"><em>Un proyecto real: una estación de soldadura T12 con un ESP32, un ADC y una OLED. Diecinueve nets y ninguna unida por etiquetas.</em></p>
+
+<p align="center">
+  <img src="docs/images/esp32_two_digit_counter.png" alt="ESP32 multiplexando dos displays de siete segmentos con un bus de ocho hilos compartido" width="760">
+</p>
+<p align="center"><em>Un ESP32 multiplexando dos displays. El bus de ocho hilos rodea el primero, anidado, como lo dibujarías tú.</em></p>
+
+<p align="center">
+  <img src="docs/images/opto_relay_driver.png" alt="Driver de relé con optoacoplador" width="560">
+</p>
+<p align="center"><em>Un driver de relé optoaislado. Las piezas se han alineado solas para que la señal vaya recta de la entrada al transistor.</em></p>
 
 ### Del esquema a la placa
 
@@ -230,7 +243,7 @@ Por debajo, Claude escribe un documento JSON pequeño y lo compila. Rara vez ten
 ```
 
 <p align="center">
-  <img src="docs/images/led_18650.svg" alt="El esquema compilado a partir de la fuente de arriba" width="260">
+  <img src="docs/images/led_18650.png" alt="El esquema compilado a partir de la fuente de arriba" width="260">
 </p>
 
 El primer símbolo de cada bloque lo ancla; los demás cuelgan de un pin de otro ya colocado, a un número entero de celdas de 2,54 mm. Así el esquema se mantiene en rejilla y legible por mucho que el modelo reordene las cosas.
@@ -344,12 +357,10 @@ propiedad `MCP_Source` con su procedencia, su licencia y la fecha — por eso
 
 `.design.json` → **compilar** → `.kicad_sch`
 
-1. **Colocar.** La posición de cada símbolo sale de un anclaje a un pin, resuelto a coordenadas absolutas sobre la rejilla de 2,54 mm.
-2. **Cablear.** Las conexiones cortas y evidentemente correctas se trazan con geometría cerrada; las largas pasan por un router A\* que esquiva los cuerpos de los componentes.
-3. **Alimentación.** Un símbolo de alimentación por pin, desplazado en la dirección a la que apunta el pin, y luego alineados formando raíles.
-4. **Barrera.** Se revisa cada cable. Todo lo que cruce otra net, corte un símbolo o se solape en colineal se borra y se sustituye por etiquetas de net: la conectividad se conserva, la mentira no.
-5. **Rematar.** Los textos de referencia y valor se apartan de cuerpos y cables; la hoja se centra y se sube de tamaño de papel si el circuito no cabe.
-6. **Verificar.** El fichero se vuelve a leer desde cero, se traza su netlist y se compara con la fuente, y `kicad-cli` ejecuta el ERC.
+1. **Colocar.** Cada símbolo empieza donde lo pone su anclaje a un pin, sobre la rejilla de 2,54 mm.
+2. **Dibujar.** Una sola lista de precios lo decide todo: el cable recto es barato, las esquinas cuestan, los cruces más, y una pareja de etiquetas más todavía. Las piezas se deslizan, se giran y se reflejan, y la hoja entera se vuelve a cablear en cada prueba, mientras el total baje ([`internal/drafting`](internal/drafting)). Las patillas de alimentación cercanas comparten cable y símbolo.
+3. **Rotular.** Referencias, valores y nombres de net van donde no tapan nada; la hoja se centra y se sube de tamaño de papel si el circuito no cabe.
+4. **Verificar.** El fichero se vuelve a leer desde cero y su netlist se compara con la fuente, una vez por este programa y otra por KiCad, y `kicad-cli` ejecuta el ERC.
 
 `.kicad_sch` → **compile_pcb** → `.kicad_pcb`
 
@@ -364,8 +375,8 @@ Los ficheros de KiCad se leen y se escriben con un parser de S-expresiones de ve
 
 ## Limitaciones conocidas
 
-- **Los textos todavía pueden solaparse en hojas densas.** Las referencias y las etiquetas de net se llevan a la posición con menos solape disponible, pero en un esquema apretado la mejor posición posible a veces sigue tocando algo. El compilador informa exactamente de lo que queda y de cuánta separación extra haría falta para resolver cada caso.
-- **Algunas conexiones acaban en etiqueta en vez de en cable.** Es la barrera haciendo su trabajo. Eléctricamente idéntico, estéticamente peor.
+- **Los textos todavía pueden solaparse en hojas densas.** Los nombres van donde menos tapan, pero en un esquema apretado el mejor sitio a veces sigue tocando algo. El compilador informa exactamente de lo que queda.
+- **El dibujo refina tu colocación, no la inventa.** Las piezas se mueven por celdas, no de punta a punta de la hoja: un diseño con la salida anclada a la izquierda se queda así.
 - **Las vistas previas en PNG necesitan un navegador de la familia Chromium** (Edge, Chrome, Chromium o Brave). Sin uno, se usa un renderizador en Go puro de menor calidad. Solo la ruta de Windows está verificada en la práctica.
 - **Las placas son de dos caras o de una, y salen de un enrutador de rejilla.** En una placa de una cara el número de puentes depende de dónde quedan las piezas; mover unas pocas a mano en KiCad y volver a rutear suele quitar algunos. Rutea todas las placas del corpus de referencia, a 45°; no sustituye al diseño a mano en alta velocidad, RF o alta tensión. Donde el plano de masa no puede dar dos radios térmicos a un pad, lo une en sólido y dice qué pad.
 - **La colocación parte del esquema.** Un esquema ordenado da una placa ordenada; lo que el esquema pone lejos empieza lejos.

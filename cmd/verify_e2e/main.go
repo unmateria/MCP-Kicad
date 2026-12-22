@@ -81,28 +81,14 @@ func fail(project, msg string) {
 	os.Exit(1)
 }
 
-// checkReport asserts the compile report carries a gate summary and a routing
-// summary reporting zero errors. Both lines are produced by CompileDesign; a
+// checkReport asserts that the compiler drew the sheet with wires, that no
+// wire breaks a geometric rule and that KiCad reads the declared netlist. A
 // missing line means the pipeline changed shape and this smoke test went blind.
 func checkReport(report string) error {
-	var gateLine, routingLine string
-	for _, line := range strings.Split(report, "\n") {
-		t := strings.TrimSpace(line)
-		switch {
-		case strings.HasPrefix(t, "gate:"):
-			gateLine = t
-		case strings.HasPrefix(t, "routing:"):
-			routingLine = t
+	for _, want := range []string{"gate: clean", " 0 labels that connect", "KiCad netlist: verified"} {
+		if !strings.Contains(report, want) {
+			return fmt.Errorf("compile report lacks %q", want)
 		}
-	}
-	if gateLine == "" {
-		return fmt.Errorf("compile report has no \"gate:\" line")
-	}
-	if routingLine == "" {
-		return fmt.Errorf("compile report has no \"routing:\" line")
-	}
-	if !strings.Contains(routingLine, "0 errors") {
-		return fmt.Errorf("routing reported errors: %s", routingLine)
 	}
 	return nil
 }

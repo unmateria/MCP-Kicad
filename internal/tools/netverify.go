@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"mcp-kicad/internal/compile"
+	"mcp-kicad/internal/kicadcli"
 	"mcp-kicad/internal/place2/metrics"
 	"mcp-kicad/internal/sexp"
 )
@@ -560,4 +561,63 @@ func demotionAdvice(sch *sexp.Schematic, netName string) string {
 		}
 	}
 	return ""
+}
+
+// verifyWithKiCad asks KiCad itself which pins it reads as joined and compares
+// that with the source, in both directions. VerifyNetlist answers the same
+// question with this repository's own tracer, before anything is on disk; this
+// is the answer that counts, because it is the one KiCad will act on.
+func (e *Env) verifyWithKiCad(schPath string, d *compile.Design) error {
+	nl, err := exportNetlist(kicadcli.New(e.KicadCLI), schPath)
+	if err != nil {
+		return err
+	}
+	netsOf := func(decl string) map[string]bool {
+		out := map[string]bool{}
+		for _, n := range nl.Nets {
+			for _, nd := range n.Nodes {
+				// KiCad 10 writes a pin's function as its name plus its number.
+				name := strings.TrimSuffix(nd.Function, "_"+nd.Pin)
+				if (sexp.PinRef{Reference: nd.Ref, PinNumber: nd.Pin, PinName: name}).Matches(decl) {
+					out[n.Name] = true
+				}
+			}
+		}
+		return out
+	}
+
+	names := make([]string, 0, len(d.Nets))
+	for name := range d.Nets {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	owner := map[string]string{}
+	for _, name := range names {
+		var common map[string]bool
+		for i, decl := range d.Nets[name] {
+			on := netsOf(decl)
+			if len(on) == 0 {
+				return fmt.Errorf("net %s: KiCad has no pin %s", name, decl)
+			}
+			if i == 0 {
+				common = on
+				continue
+			}
+			for n := range common {
+				if !on[n] {
+					delete(common, n)
+				}
+			}
+			if len(common) == 0 {
+				return fmt.Errorf("net %s: %s is not joined to %s", name, decl, d.Nets[name][0])
+			}
+		}
+		for n := range common {
+			if prev, taken := owner[n]; taken && len(common) == 1 {
+				return fmt.Errorf("nets %s and %s are one net (%s)", prev, name, n)
+			}
+			owner[n] = name
+		}
+	}
+	return nil
 }

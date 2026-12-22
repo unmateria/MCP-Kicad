@@ -130,6 +130,9 @@ func Check(sch *sexp.Schematic) []Violation {
 				continue
 			}
 			if a.net != b.net {
+				if !isEndpoint(a, px, py) && !isEndpoint(b, px, py) && !junctions[round2pt(px, py)] {
+					continue // two wires passing over each other join nothing
+				}
 				violations = append(violations, Violation{
 					Kind: CrossNetCrossing, Net: a.net, Net2: b.net,
 					Detail: fmt.Sprintf("%s crosses %s at (%.2f, %.2f)", a.net, b.net, px, py),

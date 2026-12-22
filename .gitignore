@@ -16,6 +16,7 @@ libs/
 # Generated artifacts
 *.pdf
 *.png
+!docs/images/*.png
 *.jpg
 *.svg
 *-erc.json

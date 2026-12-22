@@ -88,11 +88,10 @@ func TestCompiledDrawingStaysHumanSized(t *testing.T) {
 			}
 
 			d := loadDesign(t, tc.design)
-			sch, _, defects, drops, err := e.buildSchematic(d, buildOpts{})
+			sch, _, _, err := e.buildSchematic(d)
 			if err != nil {
 				t.Fatal(err)
 			}
-			sch, _, _, _ = e.tidy(d, sch, "", defects, drops)
 
 			got := symbolArea(sch, nil)
 			ratio := got / humanArea

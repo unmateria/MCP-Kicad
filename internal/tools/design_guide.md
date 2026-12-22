@@ -10,15 +10,20 @@ lecciones de los siete circuitos canónicos del repo.
 ## El reparto de papeles
 
 **Tú decides** (y eres responsable de que parezca humano): la topología en
-bloques, qué componente ancla a cuál, distancias en celdas, orientaciones,
-el ORDEN de los pines en cada net (define la cadena de cableado).
+bloques, qué componente ancla a cuál y hacia qué lado, y las orientaciones.
 
-**La máquina garantiza** (no luches contra ella): rejilla de 2.54, cero
-solapes de cuerpos, cero cruces entre nets, cable solo donde la geometría es
-limpia (recto o pocas esquinas; las serpientes se demotan a etiqueta), un
-símbolo power por pin, PWR_FLAG automático con el texto oculto, campos de
-texto recolocados sin colisiones, pares de etiquetas cercanos soldados a
-cable cuando existe corredor limpio.
+**La máquina dibuja** (no luches contra ella): toma tu colocación como
+punto de partida, **desliza las piezas unas celdas para que las patillas que
+se conectan queden a la misma altura**, gira 180° las de dos patillas que estén
+al revés, mira los conectores hacia el circuito, y cablea todo con las menos
+esquinas posibles. GND cuelga hacia abajo, los positivos van hacia arriba, y
+las patillas de un mismo rail que están cerca comparten un cable y un símbolo.
+Nunca solapa cuerpos, ni pasa un cable por encima de una patilla ajena, ni
+corre dos nets por la misma línea. Dos cables sí pueden cruzarse en ángulo
+recto (sin punto: no se tocan), pero lo evita si hay alternativa.
+
+El informe dice qué piezas ha deslizado o girado. No hace falta copiarlo a la
+fuente: se recalcula igual en cada compilación.
 
 ## Disposición (lo que más se nota)
 
@@ -53,33 +58,25 @@ cable cuando existe corredor limpio.
 
 ## Cables y etiquetas (la firma humana)
 
-8. **Cable si la ruta es digna: recta o una L.** El router lo intenta; si
-   la ruta sale con más de 3 codos o un desvío >70%, la máquina la demota a
-   etiqueta — eso es un síntoma de que los dos extremos están mal colocados:
-   acércalos o alinéalos si esa conexión merece cable.
-9. **Alinear pines que se conectan**: dos pines a la misma altura (misma Y)
-   producen el cable recto perfecto. La forma más barata de lograrlo es
-   anclar uno al otro con `dir` + `cells`.
+8. **Todo va por cable.** La etiqueta solo aparece cuando un cable costaría
+   más de seguir que de buscar: un rodeo enorme con muchos cruces. El
+   informe cuenta cuántas quedan (`labels that connect`); en los trece
+   circuitos de referencia son **cero**.
+9. **Ancla cada pieza por la patilla que conecta** (`place.pin`) y en la
+   dirección en que sale el cable. El compilador corrige unas celdas, no una
+   disposición pensada al revés.
 9b. **Respeta la dirección de salida del pin**: un pin que apunta hacia
    arriba (el + de una batería, un VCC) quiere que lo siguiente esté
-   ARRIBA. Anclar el siguiente componente a su misma altura produce una
-   joroba (sube-cruza-baja); ancla en la dirección del pin (1-2 celdas) y
-   el cable queda un palito recto. Recoloca el componente, no dobles el
-   cable.
-10. **Etiqueta para lo lejano**, siempre con nombre semántico (`SDA`,
-    `RESET_N`, `VOUT`) — jamás rellenos tipo `NET1`. Mayúsculas
-    consistentes; activo-bajo con sufijo `_N`.
-10b. **Los nudos internos no llevan tag**: el punto entre una resistencia y
-    su LED no se etiqueta en un esquema a mano. Nómbralos con prefijo `_`
-    (`_ANODE`) — conectan igual pero no imprimen etiqueta si el cable ya
-    une todo.
-10c. **La etiqueta se ancla en el PRIMER pin de la lista del net.** Si el
-    informe dice que la etiqueta de un net se pierde o colisiona, reordena
-    la lista para que el primer pin sea el que tiene espacio libre alrededor
-    (`["RN1.9","U1.IO16"]` en vez de `["U1.IO16","RN1.9"]`) — suele bastar.
-11. **Los rails no se cablean**: cada pin de un power net recibe su símbolo
-    (política per-pin). GND repetido muchas veces es lo profesional, no un
-    defecto.
+   ARRIBA.
+9c. **No uses `label_nets` por costumbre.** Era el remedio para un router que
+   dejaba gemelas a medias; ahora solo añade etiquetas donde habría cables.
+   Resérvalo para señales que van a otra hoja.
+10. **Nombres semánticos** (`SDA`, `RESET_N`, `VOUT`) — jamás rellenos tipo
+    `NET1`. Mayúsculas consistentes; activo-bajo con sufijo `_N`. El nombre se
+    escribe sobre el cable si hay un tramo recto donde quepa sin estorbar.
+10b. **Los nudos internos no llevan nombre visible**: el punto entre una
+    resistencia y su LED. Nómbralos con prefijo `_` (`_ANODE`): conectan
+    igual pero no se imprimen.
 11b. **Masas separadas: un símbolo distinto para cada una.** KiCad nombra el
     net por el SÍMBOLO, no por la clave que tú pongas en `power_nets`. Si
     mapeas `GND` y `GND_PWR` a `power:GND`, KiCad los fusiona en un solo net
@@ -87,10 +84,7 @@ cable cuando existe corredor limpio.
     optoacoplador eso destruye la razón de ser del diseño. El compilador
     rechaza esa fuente, pero decide tú antes: o cada rail con su símbolo
     (`power:GNDPWR`, `power:GNDA`…), o el rail secundario fuera de
-    `power_nets`, como net normal con nombre, que se conecta por etiquetas.
-12. **Nada de cruces en "+"**: la maquinaria ya los impide; si ves que una
-    conexión insiste en cruzar, mueve el componente, no aceptes la etiqueta
-    como resignación.
+    `power_nets`, como net normal con nombre.
 
 ## Texto (menos es más)
 
@@ -113,25 +107,26 @@ cable cuando existe corredor limpio.
 
 ## Protocolo de iteración
 
-1. Compila. 2. Mira el PNG y el informe (el gate te dice QUÉ demotó y POR
-QUÉ; el solape te da las dos refs implicadas). 3. Toca los números de la
+1. Compila. 2. Mira el PNG y el informe (el solape te da las dos refs
+implicadas). 3. Toca los números de la
 fuente — nunca el `.kicad_sch`. 4. Recompila. Dos o tres vueltas bastan si
 las recetas de arriba son tu punto de partida.
 
-El informe trae dos líneas que no hay que leer con el ojo, sino obedecer:
+El informe trae líneas que no hay que leer con el ojo, sino obedecer:
 
 - `netlist:` — tiene que decir *verified*. Si dice **FAILED**, el esquema
   NO implementa la netlist que declaraste (un cable acabó en un pin ajeno,
   o un net se partió): es un error de verdad, no algo cosmético.
-- `text:` — colisiones de texto que quedan. Cero es alcanzable: cinco de
-  los siete circuitos de referencia están a cero. Si aparece un número,
-  casi siempre sobran celdas entre dos símbolos.
+- `KiCad netlist:` — lo mismo, pero preguntándoselo a KiCad sobre el fichero ya
+  escrito. También tiene que decir *verified*.
+- `text:` — colisiones de texto que quedan. Un número alto pide más celdas
+  entre los símbolos que nombra; un roce de décimas de mm² no se ve.
 
 ## Delatores de "esquema hecho por ordenador" (y su antídoto)
 
 - Componentes sin agrupar → bloques funcionales + `arrange`.
-- Par de etiquetas a 2 cm que pudo ser un cable → acerca/alinea los pines
-  (la soldadora convierte el par en cable en cuanto el corredor está limpio).
+- Etiquetas donde cabría un cable → quita `label_nets`, acerca los bloques.
 - Texto pisado o vertical → más celdas entre símbolos.
 - Desacoplo lejos de su IC → ancla la granja al pin, no al bloque.
-- Serpientes de cable rodeando símbolos → etiqueta o recolocación.
+- Un cable que rodea un símbolo → ese símbolo está al otro lado del que toca:
+  cambia su `dir`.

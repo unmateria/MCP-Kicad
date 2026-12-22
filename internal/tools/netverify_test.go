@@ -127,7 +127,7 @@ func TestVerifyNetlistIsDeterministic(t *testing.T) {
 func TestFlushPowerPairsIgnoresOneComponentsOwnPins(t *testing.T) {
 	e := tidyEnv(t)
 	d := loadDesign(t, "demo_mcu_i2c.design.json")
-	sch, _, _, _, err := e.buildSchematic(d, buildOpts{})
+	sch, _, _, err := e.buildSchematic(d)
 	if err != nil {
 		t.Fatal(err)
 	}

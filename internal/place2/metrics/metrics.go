@@ -286,9 +286,7 @@ func BodyBBox(sym sexp.SchematicSymbol) (x1, y1, x2, y2 float64) {
 	if !sym.HasGraphic {
 		return
 	}
-	gx1, gy1, gx2, gy2 := clampOffPins(
-		sym.GraphicX1, sym.GraphicY1, sym.GraphicX2, sym.GraphicY2, sym.Pins)
-	return math.Min(x1, gx1), math.Min(y1, gy1), math.Max(x2, gx2), math.Max(y2, gy2)
+	return clampOffPins(sym.GraphicX1, sym.GraphicY1, sym.GraphicX2, sym.GraphicY2, sym.Pins)
 }
 
 // clampOffPins pulls the graphic box back off any pin tip that fell strictly

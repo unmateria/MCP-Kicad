@@ -55,71 +55,56 @@ func mustParse(t *testing.T, content string) *sexp.Schematic {
 	return sch
 }
 
-// --- Test 1: different-net crossing ---
+// --- Test 1: wires of different nets meeting ---
 
-func TestEnforceDemotesCrossingNet(t *testing.T) {
-	// R1(0,50.8) -- wireA --- R2(40,50.8): horizontal net at y=50.8, x in [2.54,37.46]
-	// R3 -- wireB --- R4 (rot90): vertical net at x=20.32, y in [40.64,60.96]
-	// wireA and wireB cross at (20.32, 50.8), strictly interior to both — different nets.
-	// All symbol coordinates are exact multiples of 1.27mm (the KiCad
-	// connection grid, see sexp.snapGrid) so that gate.demoteNet's
-	// NewNetLabel placement — which snaps to that same grid — lands exactly
-	// back on the real pin position, whichever of the two nets gets demoted.
-	body := deviceRLibSymbols +
-		resistor("R1", 0, 50.8, 0) +
-		resistor("R2", 40.64, 50.8, 0) +
-		resistor("R3", 20.32, 38.1, 90) +
-		resistor("R4", 20.32, 63.5, 90) +
-		`
+// crossingSheet has R1—R2 along y=50.8 and R3 above it with a wire coming down
+// to the given y, on the same column as R4 below.
+func crossingSheet(t *testing.T, downTo string, extra string) *sexp.Schematic {
+	return mustParse(t, wrapSch(deviceRLibSymbols+
+		resistor("R1", 0, 50.8, 0)+
+		resistor("R2", 40.64, 50.8, 0)+
+		resistor("R3", 20.32, 38.1, 90)+
+		resistor("R4", 20.32, 63.5, 90)+`
 	(wire (pts (xy 2.54 50.8) (xy 38.1 50.8)) (stroke (width 0) (type default)) (uuid "wireA"))
-	(wire (pts (xy 20.32 40.64) (xy 20.32 60.96)) (stroke (width 0) (type default)) (uuid "wireB"))`
-	sch := mustParse(t, wrapSch(body))
+	(wire (pts (xy 20.32 40.64) (xy 20.32 `+downTo+`)) (stroke (width 0) (type default)) (uuid "wireB"))`+extra))
+}
 
-	violations := Check(sch)
-	foundCross := false
-	for _, v := range violations {
-		if v.Kind == CrossNetCrossing {
-			foundCross = true
-		}
+// Two wires passing straight over each other join nothing in KiCad, and a
+// person draws them without a second thought. Forbidding them is what used to
+// turn half of every dense sheet into labels.
+func TestCleanCrossingIsLegal(t *testing.T) {
+	sch := crossingSheet(t, "60.96", "")
+	if v := Check(sch); len(v) != 0 {
+		t.Fatalf("a clean crossing was flagged: %+v", v)
 	}
-	if !foundCross {
-		t.Fatalf("expected a CROSS_NET_CROSSING violation, got %+v", violations)
+	if r := Enforce(sch); len(r.Demoted) != 0 {
+		t.Fatalf("a clean crossing was demoted: %+v", r.Demoted)
 	}
+}
 
-	result := Enforce(sch)
-	if len(result.Demoted) != 1 {
-		t.Fatalf("expected exactly 1 net demoted, got %d: %+v", len(result.Demoted), result.Demoted)
-	}
-	if result.Violations != 0 {
-		t.Fatalf("expected 0 violations after Enforce, got %d", result.Violations)
-	}
-	if remaining := Check(sch); len(remaining) != 0 {
-		t.Fatalf("Check after Enforce should be empty, got %+v", remaining)
-	}
-
-	// Both original nets must still be fully connected (2 pins each, not
-	// dangling) — regardless of which one Enforce chose to demote. R4 is
-	// rotated 90°, which (per sexp's pin-position transform) maps its local
-	// pin "1" to the +y side and pin "2" to the -y side, so the wire drawn
-	// here actually lands on R4's pin "2".
-	nets := sexp.TraceNets(sch)
-	found := map[string]bool{"R1.2-R2.1": false, "R3.1-R4.2": false}
-	for _, n := range nets {
-		refs := map[string]bool{}
-		for _, p := range n.Pins {
-			refs[p.String()] = true
-		}
-		if refs["R1.2"] && refs["R2.1"] && len(n.Pins) == 2 && !n.Dangling {
-			found["R1.2-R2.1"] = true
-		}
-		if refs["R3.1"] && refs["R4.2"] && len(n.Pins) == 2 && !n.Dangling {
-			found["R3.1-R4.2"] = true
-		}
-	}
-	for name, ok := range found {
-		if !ok {
-			t.Errorf("net %s not found intact after Enforce; nets=%+v", name, nets)
-		}
+// A dot on the crossing, or a wire ending on the other, does join them.
+func TestEnforceDemotesTouchingNets(t *testing.T) {
+	for name, sch := range map[string]*sexp.Schematic{
+		"dot on the crossing": crossingSheet(t, "60.96", `
+	(junction (at 20.32 50.8) (diameter 0) (color 0 0 0 0) (uuid "dot"))`),
+		"ends on the other wire": crossingSheet(t, "50.8", ""),
+	} {
+		t.Run(name, func(t *testing.T) {
+			found := false
+			for _, v := range Check(sch) {
+				found = found || v.Kind == CrossNetCrossing
+			}
+			if !found {
+				t.Fatal("no CROSS_NET_CROSSING violation")
+			}
+			r := Enforce(sch)
+			if len(r.Demoted) != 1 || r.Violations != 0 {
+				t.Fatalf("want one net demoted and nothing left, got %+v", r)
+			}
+			if left := Check(sch); len(left) != 0 {
+				t.Fatalf("violations after Enforce: %+v", left)
+			}
+		})
 	}
 }
 

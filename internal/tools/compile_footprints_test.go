@@ -27,7 +27,7 @@ func TestDefaultFootprintsExist(t *testing.T) {
 
 func footprintsOf(t *testing.T, e *Env, d *compile.Design) (map[string]string, string, error) {
 	t.Helper()
-	sch, _, _, _, err := e.buildSchematic(d, buildOpts{})
+	sch, _, _, err := e.buildSchematic(d)
 	if err != nil {
 		t.Fatal(err)
 	}

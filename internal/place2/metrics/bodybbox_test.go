@@ -102,9 +102,8 @@ func TestBodyBBoxCoversOpampTriangle(t *testing.T) {
 	if y1 > 94.92+0.001 || y2 < 105.08-0.001 {
 		t.Errorf("body y range [%.2f,%.2f] does not cover the triangle [94.92,105.08]", y1, y2)
 	}
-	if x1 > lx1 || x2 < lx2 || y1 > ly1 || y2 < ly2 {
-		t.Errorf("body (%.2f,%.2f)-(%.2f,%.2f) shrank vs legacy (%.2f,%.2f)-(%.2f,%.2f)",
-			x1, y1, x2, y2, lx1, ly1, lx2, ly2)
+	if x1 > lx1 || x2 < lx2 {
+		t.Errorf("body x range [%.2f,%.2f] is narrower than the pin span allows [%.2f,%.2f]", x1, x2, lx1, lx2)
 	}
 
 	// A horizontal wire 3.81 mm above the pin row used to be "legal" and now
@@ -114,16 +113,16 @@ func TestBodyBBoxCoversOpampTriangle(t *testing.T) {
 	}
 }
 
-// TestBodyBBoxResistorBarelyGrows checks the common case: the union is the
-// drawn rectangle, which stays comfortably inside the pin span.
-func TestBodyBBoxResistorBarelyGrows(t *testing.T) {
+// TestBodyBBoxIsWhatIsDrawn checks the common case: the body is the drawn
+// rectangle. The pin-only model made a resistor 5 mm wide and put a connector's
+// own pin tips inside its body, so no wire could ever leave one.
+func TestBodyBBoxIsWhatIsDrawn(t *testing.T) {
 	sym := symbolByRef(t, resistorSch, "R1")
 	lx1, ly1, lx2, ly2 := legacyBodyBBox(sym)
 	x1, y1, x2, y2 := BodyBBox(sym)
 
-	// x is unchanged: the rectangle is narrower than the legacy inset.
-	if math.Abs(x1-lx1) > 0.001 || math.Abs(x2-lx2) > 0.001 {
-		t.Errorf("x range changed: legacy [%.2f,%.2f] → new [%.2f,%.2f]", lx1, lx2, x1, x2)
+	if math.Abs((x2-x1)-2.032) > 0.02 {
+		t.Errorf("body is %.2f mm wide, Device:R draws 2.03 (legacy said %.2f)", x2-x1, lx2-lx1)
 	}
 	// y grows by exactly the difference between the assumed 2.54 mm pin length
 	// and Device:R's real 1.27 mm one — 1.27 mm per side, no more.
@@ -160,8 +159,8 @@ func inside(px, py, x1, y1, x2, y2 float64) bool {
 // TestBodyBBoxNeverSwallowsAPin is the invariant every consumer relies on: a
 // pin tip strictly inside a body makes every wire attached to it look like it
 // cuts through the symbol. Reading real graphics must not swallow any pin the
-// pin-only model kept outside, and must never shrink a body either. Checked
-// across all compiled reference schematics.
+// pin-only model kept outside. Checked across all compiled reference
+// schematics.
 func TestBodyBBoxNeverSwallowsAPin(t *testing.T) {
 	files, err := filepath.Glob(filepath.Join("..", "..", "..", "projects", "compiled_*", "*.kicad_sch"))
 	if err != nil {
@@ -182,10 +181,6 @@ func TestBodyBBoxNeverSwallowsAPin(t *testing.T) {
 		for _, sym := range sexp.ReadSymbols(sch) {
 			x1, y1, x2, y2 := BodyBBox(sym)
 			lx1, ly1, lx2, ly2 := legacyBodyBBox(sym)
-			if x1 > lx1 || y1 > ly1 || x2 < lx2 || y2 < ly2 {
-				t.Errorf("%s: %s body (%.2f,%.2f)-(%.2f,%.2f) shrank below legacy (%.2f,%.2f)-(%.2f,%.2f)",
-					filepath.Base(f), sym.Reference, x1, y1, x2, y2, lx1, ly1, lx2, ly2)
-			}
 			for _, p := range sym.Pins {
 				if inside(p.X, p.Y, x1, y1, x2, y2) && !inside(p.X, p.Y, lx1, ly1, lx2, ly2) {
 					t.Errorf("%s: %s pin %s (%.2f,%.2f) newly swallowed by body (%.2f,%.2f)-(%.2f,%.2f)",

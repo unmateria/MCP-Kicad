@@ -5,20 +5,16 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
+	"sync"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"mcp-kicad/internal/compile"
-	"mcp-kicad/internal/place2/cluster"
 	"mcp-kicad/internal/place2/gate"
 	"mcp-kicad/internal/place2/metrics"
 	"mcp-kicad/internal/place2/templates"
 	"mcp-kicad/internal/place2/textplace"
-	"mcp-kicad/internal/place2/weld"
-	"mcp-kicad/internal/place2/wiregen"
-	"mcp-kicad/internal/router"
 	"mcp-kicad/internal/sexp"
 )
 
@@ -33,31 +29,19 @@ type CompileResult struct {
 // buildSchematic runs the geometry pipeline: everything that turns a parsed
 // design into a finished schematic IN MEMORY — placement, wiring, the gate,
 // solder dots, text placement — and nothing that touches the disk.
-//
-// Split out from CompileDesign so it can be run more than once. Writing the
-// file, computing metrics, running ERC and rendering the preview cost several
-// seconds; this costs milliseconds, which is what makes it affordable to
-// compile a design a dozen times and keep the tidiest result.
-// buildOpts are the knobs the tidy search turns. Zero values mean "as the
-// author wrote it", so a plain compile passes buildOpts{}.
-type buildOpts struct {
-	BendPenalty int // 0 = the router's default cost for changing direction
-	NetOrder    int // 0 = by name; 1 = fewest pins first; 2 = most pins first
-}
-
-func (e *Env) buildSchematic(d *compile.Design, o buildOpts) (*sexp.Schematic, string, []NetDefect, []labelDrop, error) {
+func (e *Env) buildSchematic(d *compile.Design) (*sexp.Schematic, string, []NetDefect, error) {
 	sg, err := e.newLibGeom()
 	if err != nil {
-		return nil, "", nil, nil, err
+		return nil, "", nil, err
 	}
 	layout, err := compile.Resolve(d, sg, tmplGeom{})
 	if err != nil {
-		return nil, "", nil, nil, err
+		return nil, "", nil, err
 	}
 
 	sch, err := newEmptySchematic()
 	if err != nil {
-		return nil, "", nil, nil, err
+		return nil, "", nil, err
 	}
 	if d.Sheet == "A3" {
 		sch.SetPaper("A3")
@@ -76,7 +60,7 @@ func (e *Env) buildSchematic(d *compile.Design, o buildOpts) (*sexp.Schematic, s
 		if blk.Template != "" {
 			tpl, err := templates.Get(blk.Template)
 			if err != nil {
-				return nil, "", nil, nil, fmt.Errorf("block %s: %w", pb.Name, err)
+				return nil, "", nil, fmt.Errorf("block %s: %w", pb.Name, err)
 			}
 			pinMap := map[string]string{}
 			for _, ep := range tpl.ExternalPins {
@@ -97,14 +81,14 @@ func (e *Env) buildSchematic(d *compile.Design, o buildOpts) (*sexp.Schematic, s
 				},
 			})
 			if err != nil {
-				return nil, "", nil, nil, fmt.Errorf("block %s: stamp %s: %w", pb.Name, blk.Template, err)
+				return nil, "", nil, fmt.Errorf("block %s: stamp %s: %w", pb.Name, blk.Template, err)
 			}
 			fmt.Fprintf(&sb, "  block %-8s template %s: %d symbols, %d wires\n",
 				pb.Name, blk.Template, len(res.PlacedRefs), res.WiresAdded)
 		} else {
 			for _, ps := range pb.Symbols {
 				if err := e.embedLibSymbol(sch, ps.LibID); err != nil {
-					return nil, "", nil, nil, fmt.Errorf("block %s: %s: %w", pb.Name, ps.Ref, err)
+					return nil, "", nil, fmt.Errorf("block %s: %s: %w", pb.Name, ps.Ref, err)
 				}
 				unit := ps.Unit
 				if unit < 1 {
@@ -129,150 +113,21 @@ func (e *Env) buildSchematic(d *compile.Design, o buildOpts) (*sexp.Schematic, s
 	}
 
 	if err := checkPowerRails(d); err != nil {
-		return nil, "", nil, nil, err
+		return nil, "", nil, err
 	}
 
 	if err := checkPinContacts(sch, d); err != nil {
-		return nil, "", nil, nil, err
+		return nil, "", nil, err
 	}
 
-	// Connection table, net names sorted for determinism. Power nets whose
-	// name routeNets already recognises flow through it (per-pin power policy);
-	// the rest of the declared power nets are emitted here from the explicit
-	// power_nets mapping and skipped by the router.
-	netNames := make([]string, 0, len(d.Nets))
-	for name := range d.Nets {
-		netNames = append(netNames, name)
-	}
-	sort.Strings(netNames)
-
-	manualPower := map[string]string{}
-	pwrNames := make([]string, 0, len(d.PowerNets))
-	for name := range d.PowerNets {
-		pwrNames = append(pwrNames, name)
-	}
-	sort.Strings(pwrNames)
-	for _, name := range pwrNames {
-		if netNameToPowerLibID(name) == "" {
-			manualPower[name] = d.PowerNets[name]
-		}
+	if err := e.draft(sch, d, &sb); err != nil {
+		return nil, "", nil, err
 	}
 
-	// Single-pin signal nets connect by name against a label somewhere else
-	// (typically a template's external pin): place the label directly. Routing
-	// them is impossible and leaving them bare would get them auto-no_connected.
-	var conns []NetConn
-	for _, name := range netNames {
-		if _, manual := manualPower[name]; manual {
-			continue
-		}
-		pins := d.Nets[name]
-		if len(pins) == 1 && netNameToPowerLibID(name) == "" {
-			pin, ok := sexp.FindPin(sch, pins[0])
-			if !ok {
-				return nil, "", nil, nil, fmt.Errorf("net %s: pin %s not found", name, pins[0])
-			}
-			sch.AddLabel(sexp.NewNetLabel(name, pin.X, pin.Y, labelRotForDir(pin.Direction)))
-			fmt.Fprintf(&sb, "  %-20s [label]  %s — single-pin net labeled\n", name, pins[0])
-			continue
-		}
-		conns = append(conns, NetConn{Net: name, Pins: pins})
-	}
-
-	// Nets the source pinned to labels are split off before wiregen and the
-	// router ever see them: the author's uniformity control. When one of two
-	// twin signals routes and the other cannot, "both as labels" reads better
-	// than the asymmetry, and only the author can make that call.
-	var labelConns []NetConn
-	if len(d.LabelNets) > 0 {
-		forced := make(map[string]bool, len(d.LabelNets))
-		for _, n := range d.LabelNets {
-			forced[n] = true
-		}
-		kept := conns[:0]
-		for _, c := range conns {
-			if forced[c.Net] {
-				labelConns = append(labelConns, c)
-			} else {
-				kept = append(kept, c)
-			}
-		}
-		conns = kept
-	}
-
-	// Wiregen pre-pass: closed-form cluster wiring, no repositioning (the
-	// author owns placement in this pipeline, always).
-	var compForNet map[string]map[string]int
-	wiregenWires := 0
-	wNets, sNets := buildWiregenInputs(sch, conns)
-	clusters := cluster.Detect(sexp.ReadSymbols(sch), sNets)
-	wres := wiregen.ApplyOpts(sch, clusters, wNets, false)
-	if !wres.Empty() {
-		compForNet = buildCompForNet(wres.Pairs)
-		wiregenWires = len(wres.Wires)
-		fmt.Fprintf(&sb, "  %s\n", wres.ReportLine())
-	}
-
-	if len(manualPower) > 0 {
-		em := e.NewPowerEmitter(sch)
-		for _, name := range pwrNames {
-			libID, ok := manualPower[name]
-			if !ok {
-				continue
-			}
-			for _, pin := range d.Nets[name] {
-				if msg, ok, _ := em.Emit(libID, pin); !ok {
-					fmt.Fprintf(&sb, "  power %s at %s: %s\n", libID, pin, msg)
-				}
-			}
-		}
-	}
-
-	// The order nets are routed in is not cosmetic: each finished wire becomes
-	// a soft obstacle for the next, so whoever goes first gets the clean path.
-	// Sorted by name it is arbitrary — on buck_mc34063a it sent one VIN hop on
-	// a detour right over the top of the IC.
-	orderConns(conns, o.NetOrder)
-
-	rt := router.NewRouter(sexp.ReadSymbols(sch), sch.Wires())
-	rt.BendPenalty(o.BendPenalty)
-	totalWires, totalLabels, totalErrors := e.routeNets(sch, rt, conns, "auto", compForNet, &sb)
-	totalWires += wiregenWires
-	if len(labelConns) > 0 {
-		_, lLabels, lErrors := e.routeNets(sch, rt, labelConns, "label", nil, &sb)
-		totalLabels += lLabels
-		totalErrors += lErrors
-	}
-
-	// A connector's bundle must read uniformly: if most of its twin nets
-	// ended up labeled, the wired minority is demoted to labels too. Changes
-	// geometry, so it runs before the gate like everything that does.
-	if demoted := bundleUniformity(sch, d); len(demoted) > 0 {
-		fmt.Fprintf(&sb, "bundle: demoted %s — a bundle where most lines are labels reads worse with one stray wire\n",
-			strings.Join(demoted, ", "))
-	}
-
-	// PWR_FLAGs BEFORE the gate. They bring a symbol and a stub wire of their
-	// own, and running them afterwards put geometry into the schematic that
-	// nothing ever checked — which is how a surviving cross-net crossing was
-	// found. Anything that adds geometry belongs upstream of the gate.
-	e.ensurePowerFlags(sch)
-
+	// The drawing never breaks a geometric rule, so this never takes anything
+	// away; it stays because what it would let through is a short nobody can see.
 	gateResult := gate.Enforce(sch)
-	// Weld after the gate: label pairs that survive with a clean corridor
-	// between them become real wires — humans read wires, not tag pairs.
-	// Every candidate is validated against gate.Check, so this can never
-	// reintroduce a violation the gate just removed.
-	weldResult := weld.Weld(sch)
-	fmt.Fprintf(&sb, "\n%s\n", gateResult.String())
-	if weldResult.Welded+weldResult.LabelsRemoved > 0 {
-		fmt.Fprintf(&sb, "%s\n", weldResult.String())
-	}
-	fmt.Fprintf(&sb, "routing: %d wire segments, %d labels, %d errors\n", totalWires, totalLabels, totalErrors)
-
-	if stripped := stripQuietLabels(sch, d); len(stripped) > 0 {
-		fmt.Fprintf(&sb, "quiet nets: label removed for %s\n", strings.Join(stripped, ", "))
-	}
+	fmt.Fprintf(&sb, "%s\n", gateResult.String())
 
 	// Solder dots, once the wire geometry is final — after the gate has
 	// removed wires and the welder has added them, so the dots describe what
@@ -289,28 +144,6 @@ func (e *Env) buildSchematic(d *compile.Design, o buildOpts) (*sexp.Schematic, s
 	autoNC := e.applyNoConnects(sch, d, &sb)
 	if len(autoNC) > 0 {
 		fmt.Fprintf(&sb, "auto no_connect (%d pins): %s\n", len(autoNC), strings.Join(autoNC, " "))
-	}
-
-	if moved, flipped := textplace.Autoplace(sch); moved+flipped > 0 {
-		fmt.Fprintf(&sb, "textplace: %d fields repositioned, %d labels flipped\n", moved, flipped)
-	}
-
-	drops := dropCollidingDocLabels(sch, d)
-	if len(drops) > 0 {
-		descs := make([]string, len(drops))
-		for i, dr := range drops {
-			if dr.NeedCells > 0 {
-				descs[i] = fmt.Sprintf("%s (%d cell(s) more between it and %s would have kept it)",
-					dr.Net, dr.NeedCells, strings.Replace(dr.With, "wire:", "wire ", 1))
-			} else {
-				descs[i] = dr.Net + " (no spacing would have kept it — the crowding is inside the symbol)"
-			}
-		}
-		fmt.Fprintf(&sb, "labels: WARNING — dropped the documentation label of %s. The connectivity is intact (the wire carries it), but the net's NAME is gone:\n"+
-			"        it will reach the PCB netlist as KiCad's automatic name (Net-(U3-Qd) and such) instead of yours. To keep the name: give the parts the room the\n"+
-			"        report quotes, or reorder the net's pin list so its FIRST pin is one with clear space around it (that is where the label anchors).\n",
-			strings.Join(descs, ", "))
-		textplace.Autoplace(sch) // re-place what is left, now that there is room
 	}
 
 	if note := fitToSheet(sch); note != "" {
@@ -374,12 +207,12 @@ func (e *Env) buildSchematic(d *compile.Design, o buildOpts) (*sexp.Schematic, s
 		}
 	}
 
-	return sch, sb.String(), defects, drops, nil
+	return sch, sb.String(), defects, nil
 }
 
 // CompileDesign compiles a .design.json source into a complete schematic:
-// parse → resolve placement → stamp templates + emit symbols → wiregen →
-// route/label → gate → power flags → no_connect → sheet fit → ERC → render.
+// parse → resolve placement → stamp templates + emit symbols → draw → gate →
+// no_connect → sheet fit → footprints → KiCad's ERC and netlist → render.
 // outSchPath == "" defaults to <design dir>/<project>.kicad_sch.
 func (e *Env) CompileDesign(designPath, outSchPath string) (*CompileResult, error) {
 	d, err := compile.ParseDesignFile(designPath)
@@ -394,17 +227,10 @@ func (e *Env) CompileDesign(designPath, outSchPath string) (*CompileResult, erro
 		return nil, err
 	}
 
-	sch, report, defects, drops, err := e.buildSchematic(d, buildOpts{})
+	sch, report, defects, err := e.buildSchematic(d)
 	if err != nil {
 		return nil, err
 	}
-	// Act on the measurement instead of only printing it: the collision report
-	// already says how many cells would clear each overlap, and until now the
-	// author had to apply that advice by hand, one recompile at a time.
-	sch, report, defects, tidyNote := e.tidy(d, sch, report, defects, drops)
-
-	// After tidy, which rebuilds the sheet from scratch; footprints are hidden
-	// fields and change nothing the geometry passes look at.
 	fpNote, err := e.assignFootprints(sch, d)
 	if err != nil {
 		return nil, err
@@ -412,9 +238,6 @@ func (e *Env) CompileDesign(designPath, outSchPath string) (*CompileResult, erro
 
 	sb := strings.Builder{}
 	sb.WriteString(report)
-	if tidyNote != "" {
-		fmt.Fprintf(&sb, "%s\n", tidyNote)
-	}
 	sb.WriteString(fpNote)
 
 	if err := os.MkdirAll(filepath.Dir(absOut), 0o755); err != nil {
@@ -433,21 +256,36 @@ func (e *Env) CompileDesign(designPath, outSchPath string) (*CompileResult, erro
 	m := metrics.Compute(sch)
 	fmt.Fprintf(&sb, "\nmetrics:\n%s", m.String())
 
-	if erc := e.AutoValidateSCH(absOut); erc != "" {
-		fmt.Fprintf(&sb, "\nERC:\n%s\n", erc)
-	}
-
-	pngPath := ""
+	// Three independent readings of the same finished file.
+	var erc, pngPath, renderNote string
+	var kicadErr error
 	if e.KicadCLI != "" {
-		if png, err := RenderSchematicPNG(absOut, e.KicadCLI, e.OutputDir); err == nil {
-			pngPath = strings.TrimSuffix(absOut, ".kicad_sch") + ".png"
-			if err := os.WriteFile(pngPath, png, 0o644); err != nil {
-				pngPath = ""
+		var wg sync.WaitGroup
+		wg.Add(3)
+		go func() { defer wg.Done(); erc = e.AutoValidateSCH(absOut) }()
+		go func() { defer wg.Done(); kicadErr = e.verifyWithKiCad(absOut, d) }()
+		go func() {
+			defer wg.Done()
+			png, err := RenderSchematicPNG(absOut, e.KicadCLI, filepath.Dir(absOut))
+			if err == nil {
+				pngPath = strings.TrimSuffix(absOut, ".kicad_sch") + ".png"
+				err = os.WriteFile(pngPath, png, 0o644)
 			}
+			if err != nil {
+				pngPath, renderNote = "", fmt.Sprintf("render skipped: %v\n", err)
+			}
+		}()
+		wg.Wait()
+		if kicadErr == nil {
+			fmt.Fprintf(&sb, "\nKiCad netlist: verified — KiCad reads the %d declared nets exactly as declared\n", len(d.Nets))
 		} else {
-			fmt.Fprintf(&sb, "render skipped: %v\n", err)
+			fmt.Fprintf(&sb, "\nKiCad netlist: FAILED — %v\n", kicadErr)
 		}
 	}
+	if erc != "" {
+		fmt.Fprintf(&sb, "\nERC:\n%s\n", erc)
+	}
+	sb.WriteString(renderNote)
 
 	res := &CompileResult{SchematicPath: absOut, PNGPath: pngPath, Report: sb.String(), NetDefects: defects}
 	if len(defects) > 0 {
@@ -457,71 +295,10 @@ func (e *Env) CompileDesign(designPath, outSchPath string) (*CompileResult, erro
 		// be handed a schematic whose netlist we already know is wrong.
 		return res, fmt.Errorf("emitted netlist does not match the declared one (%d defect(s); see report)", len(defects))
 	}
+	if kicadErr != nil {
+		return res, fmt.Errorf("KiCad does not read the declared netlist: %w", kicadErr)
+	}
 	return res, nil
-}
-
-// stripQuietLabels removes the documentation labels of nets whose source
-// name starts with "_": connectivity-only junction names (the node between
-// a resistor and its LED) that a hand-drawn schematic never prints. A label
-// is only removed when the net stays one electrical piece without it, so a
-// gate-demoted quiet net keeps its (required) labels.
-func stripQuietLabels(sch *sexp.Schematic, d *compile.Design) []string {
-	names := make([]string, 0, len(d.Nets))
-	for name := range d.Nets {
-		if strings.HasPrefix(name, "_") {
-			names = append(names, name)
-		}
-	}
-	sort.Strings(names)
-	var stripped []string
-	root := sch.Root()
-	for _, name := range names {
-		var kept, removed []*sexp.Node
-		for _, c := range root.Children {
-			if c.Head() == "label" && sexp.StringValue(c, 1) == name {
-				removed = append(removed, c)
-			} else {
-				kept = append(kept, c)
-			}
-		}
-		if len(removed) == 0 {
-			continue
-		}
-		root.Children = kept
-		if netIntact(sch, d.Nets[name]) {
-			stripped = append(stripped, name)
-			continue
-		}
-		root.Children = append(root.Children, removed...)
-	}
-	return stripped
-}
-
-// netIntact reports whether every listed "REF.pin" still shares one traced
-// net — the test that a quiet net survives losing its labels.
-func netIntact(sch *sexp.Schematic, pins []string) bool {
-	if len(pins) < 2 {
-		return true
-	}
-	for _, net := range sexp.TraceNets(sch) {
-		found := 0
-		for _, want := range pins {
-			ref, pin, ok := strings.Cut(want, ".")
-			if !ok {
-				return false
-			}
-			for _, p := range net.Pins {
-				if p.Reference == ref && (p.PinNumber == pin || p.PinName == pin) {
-					found++
-					break
-				}
-			}
-		}
-		if found == len(pins) {
-			return true
-		}
-	}
-	return false
 }
 
 // applyNoConnects places explicit no_connect markers plus, for references
@@ -663,128 +440,4 @@ func RegisterCompileTools(s *mcp.Server, env *Env) {
 		Name:        "design_guide",
 		Description: "Read-only, and the FIRST thing to call before writing a design: a complete worked example you can copy, the full .design.json syntax (what the fields are called and how nets and placement are expressed), and the human-schematic conventions — signal flow, power rails, decoupling spacing in grid cells, wire-vs-label criteria, and the iteration protocol.",
 	}, WrapTool(env.Log, "design_guide", env.handleDesignGuide))
-}
-
-// dropCollidingDocLabels removes net labels that overlap something and whose
-// net stays in one piece without them.
-//
-// A fully wired net keeps one label as documentation of its name. That is
-// right on an open sheet and wrong in a dense bus: with seven segment lines
-// 2.54 mm apart, a six-character label written along one of them lies across
-// its neighbours' wires, so the drawing says SEG_G on the wire carrying SEG_C.
-// A person labels the long runs and lets the short hop from decoder to
-// resistor speak for itself.
-//
-// Only labels that actually collide are dropped, and only when the wiring
-// alone still holds the net together — connectivity is never traded for
-// tidiness.
-// labelDrop records one documentation label the compiler removed: which net
-// lost its name, what the text was sitting on, and how many more cells of
-// spacing would have kept it. Structured rather than a report string so the
-// tidy search can try exactly that spacing — the collision that killed the
-// label no longer exists on the finished sheet, so the sheet's own collision
-// list can never propose it.
-type labelDrop struct {
-	Net       string
-	With      string
-	NeedCells int
-}
-
-func dropCollidingDocLabels(sch *sexp.Schematic, d *compile.Design) []labelDrop {
-	cols := textplace.Collisions(sch)
-	if len(cols) == 0 {
-		return nil
-	}
-	// Remember the worst blocker per label, so the report can say what it
-	// would have taken to keep the name rather than only that it is gone.
-	guilty := make(map[string]bool, len(cols))
-	cost := make(map[string]textplace.Collision, len(cols))
-	for _, c := range cols {
-		guilty[c.Text] = true
-		if prev, seen := cost[c.Text]; !seen || c.NeedMM > prev.NeedMM {
-			cost[c.Text] = c
-		}
-	}
-
-	var dropped []labelDrop
-	names := make([]string, 0, len(d.Nets))
-	for name := range d.Nets {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-
-	for _, name := range names {
-		if !guilty[name] {
-			continue
-		}
-		// The declared pins under-state what the label holds together: a
-		// template's pins join the net by label NAME and appear in no d.Nets
-		// entry, so checking only d.Nets[name] once dropped the SDA label off
-		// an I2C pull-up and left the resistor floating — with the netlist
-		// still "verified", because the declared pins stayed joined by wire.
-		// And same-name islands connect BY the name (a local label reaches a
-		// like-named power rail with no wire between them), so single traced
-		// nets cannot be checked one at a time either. The criterion that
-		// matches KiCad's connectivity: every pin that was reachable under
-		// this name must still be co-net once the labels are gone — the net
-		// may lose its NAME (that is what dropping documentation means), but
-		// never a member.
-		before := pinsUnderName(sch, name)
-		removed := sch.RemoveLabelsNamed(name)
-		if len(removed) == 0 {
-			continue
-		}
-		beforeList := make([]string, 0, len(before))
-		for pin := range before {
-			beforeList = append(beforeList, pin)
-		}
-		sort.Strings(beforeList)
-		intact := netIntact(sch, d.Nets[name]) && netIntact(sch, beforeList)
-		if intact {
-			c := cost[name]
-			dropped = append(dropped, labelDrop{Net: name, With: c.With, NeedCells: c.NeedCells()})
-			continue
-		}
-		for _, n := range removed { // put them back: the net needs them
-			sch.AddLabel(n)
-		}
-	}
-	return dropped
-}
-
-// pinsUnderName collects every pin, across all traced nets, that carries the
-// given net name. KiCad joins same-named islands with no wire between them,
-// so this union — not any single traced net — is what the name electrically
-// means.
-func pinsUnderName(sch *sexp.Schematic, name string) map[string]bool {
-	pins := make(map[string]bool)
-	for _, net := range sexp.TraceNets(sch) {
-		if net.Name != name {
-			continue
-		}
-		for _, p := range net.Pins {
-			pins[p.Reference+"."+p.PinNumber] = true
-		}
-	}
-	return pins
-}
-
-// orderConns re-sorts the nets before routing. Name order (mode 0) is the
-// author's, kept as the default; the alternatives let the search ask whether
-// the small nets or the big ones deserve the clean corridors. Ties always fall
-// back to the name, so every mode is deterministic.
-func orderConns(conns []NetConn, mode int) {
-	if mode == 0 {
-		return
-	}
-	sort.SliceStable(conns, func(i, j int) bool {
-		a, b := len(conns[i].Pins), len(conns[j].Pins)
-		if a != b {
-			if mode == 1 {
-				return a < b
-			}
-			return a > b
-		}
-		return conns[i].Net < conns[j].Net
-	})
 }

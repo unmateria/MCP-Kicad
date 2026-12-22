@@ -15,10 +15,10 @@ métricas y el informe de decisiones del compilador.
 | `sheet` | `"A4"`, `"A3"` o `"auto"` (elige la menor hoja donde cabe el contenido con márgenes de 12.7 mm). |
 | `blocks` | Bloques funcionales (ver abajo). Unidad de pensamiento = bloque de datasheet. |
 | `arrange` | Filas de bloques, arriba→abajo, cada fila izquierda→derecha. |
-| `nets` | Netlist global: nombre → lista de pines `REF.pin` (número o nombre). Un nombre que empieza por `_` es un net "silencioso": solo conectividad, sin etiqueta impresa cuando el cable ya lo une todo (nudos internos tipo R→LED). Reserva los nombres visibles para señales con significado. **El primer pin de la lista es donde se ancla la etiqueta del net**: si la etiqueta colisiona o se pierde, prueba a reordenar la lista para anclarla en un pin con más espacio alrededor. |
-| `power_nets` | Nets que son rails: nombre → `lib_id` del símbolo power. Nunca se rutean: un símbolo power por pin (política per-pin existente). |
+| `nets` | Netlist global: nombre → lista de pines `REF.pin` (número o nombre). Un nombre que empieza por `_` es un net "silencioso": solo conectividad, sin etiqueta impresa cuando el cable ya lo une todo (nudos internos tipo R→LED). Reserva los nombres visibles para señales con significado. El orden de la lista no importa. |
+| `power_nets` | Nets que son rails: nombre → `lib_id` del símbolo power. Cada pin llega a un símbolo de alimentación; los que están cerca comparten cable y símbolo. |
 | `no_connect` | Lista de pines `REF.pin`, o el literal `"unused"` por referencia: todo pin no usado en `nets` ni plantillas recibe `no_connect`. El informe de compilación enumera cuáles fueron — revisar siempre esa lista. |
-| `label_nets` | Lista de nombres de `nets` que se conectan SOLO por etiquetas, sin intentar cable. Control de uniformidad del autor: si de dos señales gemelas una sale cableada y la otra no, listar las dos aquí lee mejor que la asimetría. Rechaza nombres no declarados y power nets. |
+| `label_nets` | Nombres de `nets` que se conectan SOLO por etiquetas, sin cable. Resérvalo para señales que van a otra hoja: el compilador ya cablea todo lo que se puede seguir con la vista. Rechaza nombres no declarados y power nets. |
 | `mount` | `"THT"` (por defecto) o `"SMD"`: familia de footprint por defecto para las piezas genéricas (R, C, LED, conectores…) cuyo símbolo de librería no trae ninguno. Ver «Footprints». |
 
 ## Regla 0 — terminales
@@ -124,20 +124,21 @@ emite un esquemático con símbolos superpuestos.
 
 ## Cableado — el autor nunca dibuja cables
 
-Política (la que ya demostró funcionar): wires literales de las plantillas +
-fórmulas cerradas de `wiregen` para clústeres triviales + **etiquetas para todo
-lo demás**. `power_nets` emiten un símbolo por pin. El `gate` corre siempre al
-final: 0 cruces entre nets, 0 cables a través de cuerpos, 0 solapes colineales,
-o la net se degrada a etiquetas. El informe dice qué degradó y por qué.
+Toda la hoja se dibuja de una vez con una sola lista de precios: el cable recto
+es barato, cada esquina cara, cada cruce más, y una pareja de etiquetas más que
+casi cualquier cable. Para bajar ese precio el compilador también desliza y gira
+piezas: `place` es la intención (qué va junto a qué, y hacia qué lado), no una
+coordenada exacta. El informe dice cuáles ha movido.
 
 ## Salida de `compile_schematic`
 
 1. `<project>.kicad_sch` (determinista) + PNG renderizado, y `<project>.kicad_pro`
    si no existía (nunca se sobrescribe uno existente).
-2. Informe ERC (kicad-cli, con `-o` a fichero).
+2. Informe ERC de KiCad, y la netlist que KiCad lee del fichero comparada con la
+   declarada (`KiCad netlist: verified`).
 3. Métricas (`place2/metrics`).
-4. Informe de decisiones: net → wire/label y motivo, pines auto-`no_connect`,
-   bboxes de bloques, hoja elegida.
+4. Informe de decisiones: etiquetas que conectan (lo normal es cero), piezas
+   deslizadas o giradas, pines auto-`no_connect`, hoja elegida.
 5. Footprints: cuáles salen de la librería, cuáles por defecto y cuáles faltan.
 
 Bucle de trabajo: compilar → mirar PNG e informes → editar la fuente (mover un
@@ -148,6 +149,6 @@ proyecto y es el único artefacto que se edita.
 
 - Todos los pines en rejilla de 2.54 mm (el autor no puede sacarlos de rejilla).
 - Cero solapes de símbolos (inter-bloque por `arrange`; intra-bloque por error de compilación).
-- Cero cruces entre nets, cero cables por cuerpos, cero solapes colineales (gate).
-- Un símbolo power por pin en rails; nunca ruteados.
+- Ningún cable atraviesa un cuerpo, toca una patilla ajena ni comparte línea con otro net. Dos cables pueden cruzarse en ángulo recto; ahí no hay unión.
+- La netlist emitida es la declarada, comprobado por el propio KiCad.
 - Determinismo total: misma fuente → mismo `.kicad_sch` byte a byte.
