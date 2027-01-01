@@ -236,14 +236,22 @@ func svgToPNG(svgPath string) ([]byte, error) {
 // fails (kicadCLI empty, kicad-cli unavailable, render fails, etc.).
 // Used by withInlinePNG to attach previews to mutating tools.
 func RenderSchematicPNG(schPath, kicadCLI, outDir string) ([]byte, error) {
+	svgPath, err := exportSchematicSVG(schPath, kicadCLI, outDir)
+	if err != nil {
+		return nil, err
+	}
+	return rasterizeSchematic(svgPath)
+}
+
+func exportSchematicSVG(schPath, kicadCLI, outDir string) (string, error) {
 	if kicadCLI == "" {
-		return nil, fmt.Errorf("kicad-cli not configured")
+		return "", fmt.Errorf("kicad-cli not configured")
 	}
 	if schPath == "" {
-		return nil, fmt.Errorf("schematic path is empty")
+		return "", fmt.Errorf("schematic path is empty")
 	}
 	if _, err := os.Stat(schPath); err != nil {
-		return nil, fmt.Errorf("schematic not found: %w", err)
+		return "", fmt.Errorf("schematic not found: %w", err)
 	}
 	if outDir == "" {
 		outDir = filepath.Dir(schPath)
@@ -260,8 +268,12 @@ func RenderSchematicPNG(schPath, kicadCLI, outDir string) ([]byte, error) {
 		schPath,
 	)
 	if out, err := cmd.CombinedOutput(); err != nil {
-		return nil, fmt.Errorf("kicad-cli svg export: %w (%s)", err, out)
+		return "", fmt.Errorf("kicad-cli svg export: %w (%s)", err, out)
 	}
+	return svgPath, nil
+}
+
+func rasterizeSchematic(svgPath string) ([]byte, error) {
 	pngData, err := svgToPNG(svgPath)
 	if err != nil {
 		return nil, fmt.Errorf("svg→png: %w", err)

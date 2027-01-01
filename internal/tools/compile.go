@@ -256,25 +256,28 @@ func (e *Env) CompileDesign(designPath, outSchPath string) (*CompileResult, erro
 	m := metrics.Compute(sch)
 	fmt.Fprintf(&sb, "\nmetrics:\n%s", m.String())
 
-	// Three independent readings of the same finished file.
+	// Three independent readings of the same finished file. KiCad creates the
+	// project's lock file empty and fills it a moment later; a second kicad-cli
+	// opening the project in between reports an error the schematic does not
+	// have. So they take turns, and only the rasterising runs beside the ERC.
 	var erc, pngPath, renderNote string
 	var kicadErr error
 	if e.KicadCLI != "" {
+		kicadErr = e.verifyWithKiCad(absOut, d)
+		svgPath, renderErr := exportSchematicSVG(absOut, e.KicadCLI, filepath.Dir(absOut))
 		var wg sync.WaitGroup
-		wg.Add(3)
+		wg.Add(1)
 		go func() { defer wg.Done(); erc = e.AutoValidateSCH(absOut) }()
-		go func() { defer wg.Done(); kicadErr = e.verifyWithKiCad(absOut, d) }()
-		go func() {
-			defer wg.Done()
-			png, err := RenderSchematicPNG(absOut, e.KicadCLI, filepath.Dir(absOut))
-			if err == nil {
+		if renderErr == nil {
+			var png []byte
+			if png, renderErr = rasterizeSchematic(svgPath); renderErr == nil {
 				pngPath = strings.TrimSuffix(absOut, ".kicad_sch") + ".png"
-				err = os.WriteFile(pngPath, png, 0o644)
+				renderErr = os.WriteFile(pngPath, png, 0o644)
 			}
-			if err != nil {
-				pngPath, renderNote = "", fmt.Sprintf("render skipped: %v\n", err)
-			}
-		}()
+		}
+		if renderErr != nil {
+			pngPath, renderNote = "", fmt.Sprintf("render skipped: %v\n", renderErr)
+		}
 		wg.Wait()
 		if kicadErr == nil {
 			fmt.Fprintf(&sb, "\nKiCad netlist: verified — KiCad reads the %d declared nets exactly as declared\n", len(d.Nets))
